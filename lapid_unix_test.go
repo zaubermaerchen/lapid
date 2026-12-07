@@ -47,11 +47,19 @@ func listDir(t *testing.T, dir string) []string {
 
 func openFDs(t *testing.T) int {
 	t.Helper()
-	entries, err := os.ReadDir("/dev/fd")
+	// Readdirnames reads names only. os.ReadDir also lstats each entry, which
+	// fails with EBADF on darwin with Go 1.22 for descriptors that cannot be
+	// examined by the time they are listed.
+	f, err := os.Open("/dev/fd")
 	if err != nil {
 		t.Fatal(err)
 	}
-	return len(entries)
+	names, err := f.Readdirnames(-1)
+	f.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(names)
 }
 
 // fdBaseline returns the current descriptor count after warming up the
