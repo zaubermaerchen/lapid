@@ -167,17 +167,27 @@ func TestRelativePath(t *testing.T) {
 func TestCreateExisting(t *testing.T) {
 	setup := map[string]func(t *testing.T, dir, path string){
 		"file": func(t *testing.T, dir, path string) {
-			os.WriteFile(path, []byte("keep"), 0o600)
+			if err := os.WriteFile(path, []byte("keep"), 0o600); err != nil {
+				t.Fatal(err)
+			}
 		},
 		"dir": func(t *testing.T, dir, path string) {
-			os.Mkdir(path, 0o700)
+			if err := os.Mkdir(path, 0o700); err != nil {
+				t.Fatal(err)
+			}
 		},
 		"symlink": func(t *testing.T, dir, path string) {
-			os.WriteFile(filepath.Join(dir, "target"), []byte("t"), 0o600)
-			os.Symlink("target", path)
+			if err := os.WriteFile(filepath.Join(dir, "target"), []byte("t"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("target", path); err != nil {
+				t.Fatal(err)
+			}
 		},
 		"broken symlink": func(t *testing.T, dir, path string) {
-			os.Symlink("nowhere", path)
+			if err := os.Symlink("nowhere", path); err != nil {
+				t.Fatal(err)
+			}
 		},
 	}
 	for name, mk := range setup {
@@ -186,7 +196,10 @@ func TestCreateExisting(t *testing.T) {
 			path := filepath.Join(dir, "p.pid")
 			mk(t, dir, path)
 			before := listDir(t, dir)
-			beforeInfo, _ := os.Lstat(path)
+			beforeInfo, err := os.Lstat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
 			var beforeLink, beforeContent string
 			if beforeInfo.Mode()&fs.ModeSymlink != 0 {
 				beforeLink, _ = os.Readlink(path)
@@ -394,16 +407,22 @@ func TestConcurrentCreateDistinctPaths(t *testing.T) {
 func TestConcurrentRemoveSharesResult(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "p.pid")
+	base := fdBaseline(t)
 	f := mustCreate(t, path)
+	const n = 64
 	var calls atomic.Int32
+	var arrived atomic.Int32
+	ready := make(chan struct{})
+	errSentinel := errors.New("injected remove failure")
 	withOps(t, func(o *fileOps) {
-		orig := o.removeTarget
-		o.removeTarget = func(name string) error {
+		o.removeTarget = func(string) error {
 			calls.Add(1)
-			return orig(name)
+			// Hold the first call until every goroutine is about to call
+			// Remove, so the others must wait on it rather than finish early.
+			<-ready
+			return errSentinel
 		}
 	})
-	const n = 64
 	var wg sync.WaitGroup
 	start := make(chan struct{})
 	errs := make([]error, n)
@@ -412,26 +431,31 @@ func TestConcurrentRemoveSharesResult(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
+			if arrived.Add(1) == n {
+				close(ready)
+			}
 			errs[i] = f.Remove()
 		}()
 	}
 	close(start)
 	wg.Wait()
 	for i, err := range errs {
-		if err != nil {
-			t.Errorf("Remove %d = %v, want nil", i, err)
+		if err != errSentinel {
+			t.Errorf("Remove %d = %v, want %v", i, err, errSentinel)
 		}
 	}
 	if got := calls.Load(); got != 1 {
 		t.Errorf("removeTarget calls = %d, want 1", got)
 	}
-	if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("pid file still present: %v", err)
+	assertFDs(t, base)
+	// Removal "failed", so the pid file remains; clean it up here.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
 	}
 }
 
-// failingCreate runs Create with hooks already modified and asserts the
-// common pre-publish failure contract.
+// assertPrePublishFailure runs Create with hooks already modified and asserts
+// the common pre-publish failure contract.
 func assertPrePublishFailure(t *testing.T, dir, path string, cause error) error {
 	t.Helper()
 	base := fdBaseline(t)
@@ -700,6 +724,38 @@ func TestRemoveTargetVanishes(t *testing.T) {
 	})
 	if err := f.Remove(); err != ErrMissing {
 		t.Fatalf("Remove = %v, want ErrMissing", err)
+	}
+}
+
+func TestRemoveDoesNotRemoveDirectory(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "p.pid")
+	base := fdBaseline(t)
+	f := mustCreate(t, path)
+	realRemove := fsOps.removeTarget
+	withOps(t, func(o *fileOps) {
+		o.removeTarget = func(name string) error {
+			// Replace the verified file with an empty directory between the
+			// comparison and the removal.
+			if err := os.Remove(name); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(name, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			return realRemove(name)
+		}
+	})
+	if err := f.Remove(); err == nil {
+		t.Fatal("Remove = nil, want an error for a directory in place of the pid file")
+	}
+	fi, err := os.Lstat(path)
+	if err != nil || !fi.IsDir() {
+		t.Fatalf("directory removed or missing: %v %v", fi, err)
+	}
+	assertFDs(t, base)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
 	}
 }
 

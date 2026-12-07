@@ -9,12 +9,19 @@ package lapid
 import (
 	"errors"
 	"io/fs"
+	"path/filepath"
 )
 
 // Create always fails on this system. The returned error satisfies
 // errors.Is(err, errors.ErrUnsupported). Nothing is created.
+// The error carries the absolute path when it can be computed, as the Unix
+// implementation does. filepath.Abs does not touch the filesystem.
 func Create(path string) (*File, error) {
-	return nil, &fs.PathError{Op: "create", Path: path, Err: errors.ErrUnsupported}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		abs = path
+	}
+	return nil, &fs.PathError{Op: "create", Path: abs, Err: errors.ErrUnsupported}
 }
 
 // Remove returns errors.ErrUnsupported. A *File cannot be obtained on this

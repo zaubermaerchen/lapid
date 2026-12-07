@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"syscall"
 )
 
 // maxTempAttempts is the number of temporary names tried before giving up
@@ -46,10 +47,25 @@ var fsOps = fileOps{
 		_, err := f.Write(b)
 		return err
 	},
-	link:         os.Link,
-	removeTemp:   os.Remove,
-	lstat:        os.Lstat,
-	removeTarget: os.Remove,
+	link:       os.Link,
+	removeTemp: os.Remove,
+	lstat:      os.Lstat,
+	// os.Remove falls back to rmdir(2) when unlink fails, and a path replaced
+	// by an empty directory after the comparison would then be deleted. Remove
+	// must only ever delete the regular file it created, so this uses unlink(2)
+	// alone.
+	removeTarget: func(name string) error {
+		for {
+			err := syscall.Unlink(name)
+			if err == syscall.EINTR {
+				continue
+			}
+			if err != nil {
+				return &fs.PathError{Op: "remove", Path: name, Err: err}
+			}
+			return nil
+		}
+	},
 	// A fixed-length name independent of the target's base name, so a target
 	// near NAME_MAX does not make only the temporary file fail
 	// (docs/SPEC.md §4.4). The format is not a contract.
