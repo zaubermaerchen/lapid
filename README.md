@@ -69,13 +69,13 @@ var ErrMissing error
 - The file is created with mode 0644, filtered by the process umask.
 - The file is written to a temporary name in the same directory and then published with `link(2)`. Publication fails with an error satisfying `errors.Is(err, fs.ErrExist)` if anything already exists at the path. A successful `link(2)` is the point of publication: after it, `Create` always returns the `*File`.
 - A relative path is resolved against the working directory at the time of the call. `Path` returns the absolute path.
-- Errors are `*fs.PathError` values that name the target path, never the temporary file.
+- Errors are `*fs.PathError` values that name the absolute target path when it can be resolved (otherwise the path as given), never the temporary file.
 - The parent directory is not created.
 
 ### Remove
 
 - Removes the PID file only if the directory entry at the path is still the file this process created (compared with `lstat(2)`, so a replacement by a symlink is detected).
-- Returns `nil` on success, `ErrMissing` if nothing was at the path, `ErrNotOwned` if the path refers to something else, or the underlying error.
+- Returns `nil` on success, `ErrMissing` only if nothing exists at the path (`ENOENT`), `ErrNotOwned` if the path refers to something else, or the underlying error. If a component of the path is no longer a directory (`ENOTDIR`), the underlying error is returned with the path, not `ErrMissing`.
 - The first call ends the management of the `*File`: it always closes the descriptor held since `Create`. Later and concurrent calls never retry and return the result of the first call. If the first call fails, the PID file may remain.
 
 ## Caller responsibilities

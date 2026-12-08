@@ -568,6 +568,90 @@ func TestCreateTempNameExhausted(t *testing.T) {
 	}
 }
 
+// tempNameSequence makes the generator return first, then "fresh" forever, and
+// records every name passed to openTemp.
+func tempNameSequence(t *testing.T, first []string) *[]string {
+	t.Helper()
+	var mu sync.Mutex
+	var opened []string
+	var n int
+	withOps(t, func(o *fileOps) {
+		orig := o.openTemp
+		o.openTemp = func(name string) (*os.File, error) {
+			mu.Lock()
+			opened = append(opened, name)
+			mu.Unlock()
+			return orig(name)
+		}
+		o.tempName = func() string {
+			mu.Lock()
+			defer mu.Unlock()
+			n++
+			if n <= len(first) {
+				return first[n-1]
+			}
+			return "fresh"
+		}
+	})
+	return &opened
+}
+
+func testCreateSkipsTargetName(t *testing.T, targetBase, candidate string) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, targetBase)
+	opened := tempNameSequence(t, []string{candidate})
+	base := fdBaseline(t)
+	f := mustCreate(t, path)
+	if got, want := readString(t, path), strconv.Itoa(os.Getpid())+"\n"; got != want {
+		t.Errorf("content = %q, want %q", got, want)
+	}
+	for _, name := range *opened {
+		if strings.EqualFold(filepath.Base(name), targetBase) {
+			t.Errorf("openTemp called with %q, which names the target", name)
+		}
+	}
+	if err := f.Remove(); err != nil {
+		t.Fatal(err)
+	}
+	if got := listDir(t, dir); len(got) != 0 {
+		t.Errorf("entries after Remove: %v", got)
+	}
+	assertFDs(t, base)
+}
+
+func TestCreateSkipsTempNameEqualToTarget(t *testing.T) {
+	const b = ".lapid-00000000000000aa.tmp"
+	testCreateSkipsTargetName(t, b, b)
+}
+
+func TestCreateSkipsTempNameEqualToTargetIgnoringCase(t *testing.T) {
+	testCreateSkipsTargetName(t, ".lapid-00000000000000aa.tmp", ".LAPID-00000000000000AA.TMP")
+}
+
+func TestCreateTempNameAlwaysTarget(t *testing.T) {
+	dir := t.TempDir()
+	const b = ".lapid-00000000000000aa.tmp"
+	path := filepath.Join(dir, b)
+	var opens atomic.Int32
+	withOps(t, func(o *fileOps) {
+		o.openTemp = func(name string) (*os.File, error) {
+			opens.Add(1)
+			return nil, errors.New("openTemp must not be called")
+		}
+		o.tempName = func() string { return b }
+	})
+	err := assertPrePublishFailure(t, dir, path, errTempNameExhausted)
+	if errors.Is(err, fs.ErrExist) {
+		t.Errorf("exhaustion must not look like fs.ErrExist: %v", err)
+	}
+	if opens.Load() != 0 {
+		t.Errorf("openTemp calls = %d, want 0", opens.Load())
+	}
+	if got := listDir(t, dir); len(got) != 0 {
+		t.Errorf("entries: %v", got)
+	}
+}
+
 func TestCreateWriteFails(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "p.pid")
@@ -686,6 +770,42 @@ func TestRemoveLstatError(t *testing.T) {
 	assertFDs(t, base)
 	if _, err := os.Lstat(path); err != nil {
 		t.Errorf("pid file should remain: %v", err)
+	}
+}
+
+func TestRemoveParentNotDirectory(t *testing.T) {
+	dir := t.TempDir()
+	sub := filepath.Join(dir, "d", "sub")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(sub, "x.pid")
+	base := fdBaseline(t)
+	f := mustCreate(t, path)
+	moved := filepath.Join(dir, "d", "moved")
+	if err := os.Rename(sub, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sub, []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := f.Remove()
+	if !errors.Is(err, syscall.ENOTDIR) {
+		t.Fatalf("Remove = %v, want ENOTDIR", err)
+	}
+	if errors.Is(err, ErrMissing) {
+		t.Errorf("ENOTDIR must not be reported as ErrMissing: %v", err)
+	}
+	var pe *fs.PathError
+	if !errors.As(err, &pe) || pe.Path != path {
+		t.Errorf("err = %#v, want *fs.PathError with Path %q", err, path)
+	}
+	if _, serr := os.Stat(filepath.Join(moved, "x.pid")); serr != nil {
+		t.Errorf("moved pid file should remain: %v", serr)
+	}
+	assertFDs(t, base)
+	if err2 := f.Remove(); err2 != err {
+		t.Errorf("second Remove = %v, want identical error %v", err2, err)
 	}
 }
 

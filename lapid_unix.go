@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 )
 
@@ -79,7 +80,8 @@ var fsOps = fileOps{
 // case the returned error satisfies errors.Is(err, fs.ErrExist). A missing
 // parent directory yields an error satisfying fs.ErrNotExist, and a permission
 // problem one satisfying fs.ErrPermission. Errors are *fs.PathError values
-// carrying the absolute target path.
+// whose path is the absolute target path when it can be resolved, otherwise the
+// path as given.
 //
 // The file is created with mode 0644 modified by the process umask and stays
 // open until Remove is called. The caller must keep the returned *File
@@ -100,7 +102,15 @@ func Create(path string) (*File, error) {
 		if attempt == maxTempAttempts {
 			return fail(errTempNameExhausted)
 		}
-		tmp = filepath.Join(dir, fsOps.tempName())
+		name := fsOps.tempName()
+		// A temporary file named like the target would be created at the target
+		// path itself: readers could see it empty or partial (docs/SPEC.md §4.1),
+		// and link(2) would then fail with EEXIST. EqualFold also covers
+		// case-insensitive filesystems. A skipped name still counts as an attempt.
+		if strings.EqualFold(name, filepath.Base(abs)) {
+			continue
+		}
+		tmp = filepath.Join(dir, name)
 		held, err = fsOps.openTemp(tmp)
 		if err == nil {
 			break
@@ -138,9 +148,11 @@ func Create(path string) (*File, error) {
 // Remove removes the PID file if the path still refers to the file created by
 // Create, and ends management of it by closing the held file descriptor.
 //
-// It returns ErrMissing if nothing exists at the path and ErrNotOwned if the
-// path now refers to something else, including a symlink. Other errors from
-// the comparison or the removal are returned with the path. The first call
+// It returns ErrMissing only if nothing exists at the path (ENOENT) and
+// ErrNotOwned if the path now refers to something else, including a symlink.
+// If a component of the path is no longer a directory (ENOTDIR), the underlying
+// error is returned with the path, not ErrMissing. Other errors from the
+// comparison or the removal are returned with the path. The first call
 // does all the work; later and concurrent calls do not retry and return the
 // first call's result. If the first call failed, the PID file may remain.
 func (f *File) Remove() error {
