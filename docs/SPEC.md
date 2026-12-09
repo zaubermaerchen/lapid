@@ -1,6 +1,6 @@
-# lapid 仕様（v0 draft）
+# lapid 仕様（v0.1.0）
 
-- 状態: **draft**。sigtap で実際に使って検証した後に、v0.1.0 として確定する。
+- 状態: **v0.1.0 で確定**。sigtap（[zaubermaerchen/sigtap](https://github.com/zaubermaerchen/sigtap)）での利用で検証した。
 - モジュール: `github.com/zaubermaerchen/lapid`（パッケージ名 `lapid`）
 - 最小の Go バージョン: 1.22（ツール群の各ツールに合わせる）
 - 関連する仕様: [共通インターフェース仕様 O1（`--pidfile`）](https://github.com/zaubermaerchen/docs/blob/main/pipeline-tools/interface-spec.md)
